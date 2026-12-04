@@ -17,17 +17,17 @@ A browser cannot speak native gRPC, cannot pin a self-signed certificate, and mu
 hold ldk-server's admin macaroon. The sidecar does all three with the official
 `ldk-server-client` crate, and exposes:
 
-| Route                              | What                                                                   |
-| ---------------------------------- | ---------------------------------------------------------------------- |
-| `POST /api/rpc/<Method>`           | One JSON endpoint per ldk-server RPC                                   |
-| `GET  /api/events`                 | Node events as Server-Sent Events                                      |
-| `GET  /api/config`                 | `{ network }`                                                          |
-| `POST /api/auth/login`             | Password sign-in, sets an `HttpOnly` session cookie                    |
-| `GET  /api/connections`            | NWC connection string and Lightning Address                            |
-| `GET  /api/access`                 | Permissions, presets, `tls.crt` and gRPC address for new access tokens |
-| `GET  /api/payment-by-hash/<hash>` | The newest payment with this hash, like `GetPaymentDetails`            |
-| `/.well-known/lnurlp/*`            | Lightning Address, public (see Taking payments)                        |
-| `/`                                | The built web app (when `WEB_DIR` is set)                              |
+| Route                                | What                                                                         |
+| ------------------------------------ | ---------------------------------------------------------------------------- |
+| `POST /api/rpc/<Method>`             | One JSON endpoint per ldk-server RPC                                         |
+| `GET  /api/events`                   | Node events as Server-Sent Events                                            |
+| `GET  /api/config`                   | `{ network }`                                                                |
+| `POST /api/auth/login`               | Password sign-in, sets an `HttpOnly` session cookie                          |
+| `GET  /api/connections`              | NWC connection string and Lightning Address                                  |
+| `GET  /api/access`                   | Permissions, presets, `tls.crt` and gRPC address for new access tokens       |
+| `GET  /api/payment-by-hash/<hash>`   | The newest payment with this hash, like `GetPaymentDetails`                  |
+| `/.well-known/lnurlp/*`, `/lnurlp/*` | Lightning Address, public, on `WALLET_LNURL_PORT` only (see Taking payments) |
+| `/`                                  | The built web app (when `WEB_DIR` is set)                                    |
 
 ## What the wallet does
 
@@ -114,15 +114,19 @@ Both are **receive-only**: they create invoices and report on them, and never ca
 RPC. The wallet shows both under Settings → Connect apps.
 
 **Lightning Address** (LUD-16 over LNURL-pay, with LUD-21 `verify` so the payer can
-confirm settlement). The domain is the host of `WALLET_PUBLIC_URL`:
+confirm settlement). The domain is the host of `WALLET_LNURL_URL`:
 
 ```bash
-WALLET_PUBLIC_URL=https://wallet.example.com
-WALLET_LNURL_USERNAME=bitcoinbay              # -> bitcoinbay@wallet.example.com
+WALLET_LNURL_USERNAME=bitcoinbay                    # -> bitcoinbay@ln.example.com
+WALLET_LNURL_URL=https://ln.example.com             # public origin payers reach
+WALLET_LNURL_PORT=8891                              # default
 ```
 
 These routes are public by design. Payers fetch `/.well-known/lnurlp/<username>` from
-that host over HTTPS.
+that origin over HTTPS. The sidecar serves them on their own port, `WALLET_LNURL_PORT`,
+and never on the wallet's port, so a reverse proxy can publish that whole port without
+exposing the wallet's sign-in or RPC routes. The wallet itself stays on
+`WALLET_PUBLIC_URL`.
 
 **Nostr Wallet Connect** (NIP-47):
 

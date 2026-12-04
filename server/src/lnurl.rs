@@ -6,7 +6,9 @@
 //!   GET /lnurlp/verify/<payment_hash>         { settled, preimage, pr }
 //!
 //! These routes are public by design: anyone may ask for an invoice to pay us.
-//! They can only create invoices and report on ones we issued.
+//! They can only create invoices and report on ones we issued. They are served
+//! on their own port (`WALLET_LNURL_PORT`), never on the wallet's, so whatever
+//! proxies them to the Internet cannot reach the wallet's sign-in or RPC routes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -28,11 +30,13 @@ pub struct Settings {
     username: String,
     public_url: String,
     domain: String,
+    port: u16,
 }
 
 impl Settings {
-    /// `public_url` is the externally-visible origin, without a trailing slash.
-    pub fn new(username: &str, public_url: &str) -> anyhow::Result<Self> {
+    /// `public_url` is the origin payers reach these routes at (`WALLET_LNURL_URL`);
+    /// its host is the address's domain. `port` is the local port they are served on.
+    pub fn new(username: &str, public_url: &str, port: u16) -> anyhow::Result<Self> {
         let username = username.trim().to_ascii_lowercase();
         // LUD-16 local parts are limited to this alphabet.
         if username.is_empty()
@@ -40,13 +44,18 @@ impl Settings {
         {
             anyhow::bail!("WALLET_LNURL_USERNAME may only use a-z, 0-9, '-', '_' and '.'");
         }
+        let public_url = public_url.trim().trim_end_matches('/');
         let url = url::Url::parse(public_url)
-            .map_err(|e| anyhow::anyhow!("WALLET_PUBLIC_URL is not a URL ({e})"))?;
+            .map_err(|e| anyhow::anyhow!("WALLET_LNURL_URL is not a URL ({e})"))?;
         let domain = url
             .host_str()
-            .ok_or_else(|| anyhow::anyhow!("WALLET_PUBLIC_URL has no host"))?
+            .ok_or_else(|| anyhow::anyhow!("WALLET_LNURL_URL has no host"))?
             .to_string();
-        Ok(Self { username, public_url: public_url.to_string(), domain })
+        Ok(Self { username, public_url: public_url.to_string(), domain, port })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     pub fn lightning_address(&self) -> String {
