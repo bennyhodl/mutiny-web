@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use common::{get_json, poll, Sidecar};
-use e2e_tests::{setup_funded_channel, LdkServerHandle, TestBitcoind};
+use e2e_tests::{find_available_port, setup_funded_channel, LdkServerHandle, TestBitcoind};
 use futures::{Stream, StreamExt};
 use ldk_server_grpc::api::{Bolt11SendRequest, DecodeInvoiceRequest};
 use nostr::nips::nip47::{
@@ -41,9 +41,17 @@ async fn zaprite_gets_paid_over_nwc_and_lightning_address() {
     let relay_urls = vec![first.url().await, second.url().await];
 
     let relays = format!("{},{}", relay_urls[0], relay_urls[1]);
+    // The Lightning Address is served on its own port, at its own public origin.
+    let lnurl_port = find_available_port().to_string();
+    let lnurl_url = format!("http://127.0.0.1:{lnurl_port}");
     let sidecar = Sidecar::start(
         &merchant,
-        &[("WALLET_NWC_RELAYS", relays.as_str()), ("WALLET_LNURL_USERNAME", USERNAME)],
+        &[
+            ("WALLET_NWC_RELAYS", relays.as_str()),
+            ("WALLET_LNURL_USERNAME", USERNAME),
+            ("WALLET_LNURL_URL", lnurl_url.as_str()),
+            ("WALLET_LNURL_PORT", lnurl_port.as_str()),
+        ],
     )
     .await;
     let connections = sidecar.get("/api/connections").await;
@@ -67,7 +75,12 @@ async fn zaprite_gets_paid_over_nwc_and_lightning_address() {
         receive_over_nwc(wallet, &over(relay), &payer, cipher).await;
     }
 
-    receive_over_lightning_address(&sidecar, &payer).await;
+    receive_over_lightning_address(&sidecar, &lnurl_url, &payer).await;
+
+    // The wallet's own port never serves the public routes.
+    let on_wallet_port =
+        reqwest::get(format!("{}/.well-known/lnurlp/{USERNAME}", sidecar.url)).await.unwrap();
+    assert_eq!(on_wallet_port.status(), 404);
 }
 
 async fn receive_over_nwc(
@@ -156,8 +169,12 @@ async fn receive_over_nwc(
     assert!(refused.to_string().contains("Restricted"), "{cipher}: {refused}");
 }
 
-async fn receive_over_lightning_address(sidecar: &Sidecar, payer: &LdkServerHandle) {
-    let pay_request = sidecar.get(&format!("/.well-known/lnurlp/{USERNAME}")).await;
+async fn receive_over_lightning_address(
+    sidecar: &Sidecar,
+    lnurl_url: &str,
+    payer: &LdkServerHandle,
+) {
+    let pay_request = get_json(&format!("{lnurl_url}/.well-known/lnurlp/{USERNAME}")).await;
     assert_eq!(pay_request["tag"], "payRequest");
     let metadata = pay_request["metadata"].as_str().unwrap();
     let callback = pay_request["callback"].as_str().unwrap();
@@ -206,7 +223,7 @@ async fn receive_over_lightning_address(sidecar: &Sidecar, payer: &LdkServerHand
     let too_small = reqwest::get(format!("{callback}?amount=1")).await.unwrap();
     assert_eq!(too_small.status(), 400);
     assert_eq!(too_small.json::<Value>().await.unwrap()["status"], "ERROR");
-    let unknown = reqwest::get(format!("{}/.well-known/lnurlp/nobody", sidecar.url)).await.unwrap();
+    let unknown = reqwest::get(format!("{lnurl_url}/.well-known/lnurlp/nobody")).await.unwrap();
     assert_eq!(unknown.status(), 404);
 }
 

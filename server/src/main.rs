@@ -96,9 +96,8 @@ async fn main() -> anyhow::Result<()> {
     let access = access(&cfg.grpc_address, &cfg.tls_cert);
 
     // Unauthenticated by necessity: the liveness probe and the endpoints that
-    // perform the sign-in itself. Nothing here touches ldk-server, except the
-    // Lightning Address routes merged below, which can only issue invoices.
-    let mut public = Router::new()
+    // perform the sign-in itself. Nothing here touches ldk-server.
+    let public = Router::new()
         .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/login", post(auth::login))
@@ -107,11 +106,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/passkey/login/finish", post(auth::passkey_login_finish))
         .with_state(auth.clone());
 
-    // Lightning Address is public by design: payers must reach it without a session.
-    if let Some(lnurl) = cfg.lnurl {
-        tracing::info!("lightning address: {}", lnurl.lightning_address());
-        public = public.merge(lnurl::router(lnurl, invoices.clone()));
-    }
+    // Lightning Address is public by design: payers must reach it without a
+    // session. It gets its own listener so that only these routes are ever
+    // exposed to the Internet, never the wallet's.
+    let lnurl = cfg.lnurl.map(|settings| {
+        tracing::info!("lightning address: {}", settings.lightning_address());
+        let port = settings.port();
+        (port, lnurl::router(settings, invoices.clone()).layer(TraceLayer::new_for_http()))
+    });
 
     // Passkey enrolment needs a session: the password gates the first passkey.
     let protected_auth = Router::new()
@@ -186,7 +188,16 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind((host, cfg.port)).await?;
     tracing::info!("sidecar listening on http://{host}:{}", cfg.port);
     tracing::info!("proxying gRPC to {} ({})", cfg.grpc_address, cfg.network);
-    axum::serve(listener, app).await?;
+    let wallet = async { axum::serve(listener, app).await };
+
+    match lnurl {
+        None => wallet.await?,
+        Some((port, router)) => {
+            let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await?;
+            tracing::info!("lightning address listening on http://0.0.0.0:{port}");
+            tokio::try_join!(wallet, async { axum::serve(listener, router).await })?;
+        }
+    }
     Ok(())
 }
 

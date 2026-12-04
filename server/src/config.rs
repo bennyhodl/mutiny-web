@@ -302,7 +302,7 @@ impl Config {
         let web_dir = std::env::var("WEB_DIR").ok().map(PathBuf::from).filter(|p| p.is_dir());
 
         // The URL the wallet is served at, without a trailing slash. Passkeys and the
-        // Lightning Address both build on it.
+        // session cookie build on it.
         let public_url = set_var("WALLET_PUBLIC_URL").map(|u| u.trim_end_matches('/').to_string());
         let auth = load_auth(public_url.as_deref())?;
 
@@ -341,16 +341,25 @@ impl Config {
             }
         };
 
+        // The Lightning Address has its own public origin and port: payers reach it
+        // from the Internet, while the wallet stays on WALLET_PUBLIC_URL.
         let lnurl = match set_var("WALLET_LNURL_USERNAME") {
             None => None,
             Some(username) => {
-                let public_url = public_url.as_deref().ok_or_else(|| {
+                let lnurl_url = set_var("WALLET_LNURL_URL").ok_or_else(|| {
                     anyhow::anyhow!(
-                        "WALLET_LNURL_USERNAME needs WALLET_PUBLIC_URL: payers fetch the \
-                         Lightning Address from that origin"
+                        "WALLET_LNURL_USERNAME needs WALLET_LNURL_URL, the public origin payers \
+                         fetch the Lightning Address from (its host is the address's domain)"
                     )
                 })?;
-                Some(crate::lnurl::Settings::new(&username, public_url)?)
+                let port = match set_var("WALLET_LNURL_PORT") {
+                    Some(p) => p
+                        .trim()
+                        .parse::<u16>()
+                        .map_err(|_| anyhow::anyhow!("WALLET_LNURL_PORT must be a port number"))?,
+                    None => 8891,
+                };
+                Some(crate::lnurl::Settings::new(&username, &lnurl_url, port)?)
             }
         };
 
