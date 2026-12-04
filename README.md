@@ -127,8 +127,12 @@ that host over HTTPS.
 **Nostr Wallet Connect** (NIP-47):
 
 ```bash
-WALLET_NWC_RELAY=wss://relay.getalby.com/v1
+WALLET_NWC_RELAYS=wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net
 ```
+
+The wallet listens and answers on every listed relay, and the connection string names them
+all, so an app reaches it as long as one relay is up. A request that arrives over several
+relays is answered once.
 
 It answers `get_info`, `make_invoice`, `lookup_invoice` and `list_transactions`, publishes
 `payment_received` notifications, and speaks both nip44 and nip04. Anything that would

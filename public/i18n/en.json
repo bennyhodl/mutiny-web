@@ -694,7 +694,7 @@
             "description": "Apps such as Zaprite can create invoices and see payments through these. Neither can send.",
             "nwc": "Nostr Wallet Connect",
             "nwc_secret": "This string is a credential. Rotate it with WALLET_NWC_CONNECTION.",
-            "relay": "Relay",
+            "relays": "Relays",
             "lightning_address": "Lightning Address",
             "off": "Off. Set {{env}} on the sidecar to enable it."
         },

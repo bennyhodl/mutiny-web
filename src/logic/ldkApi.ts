@@ -108,8 +108,8 @@ export async function walletConfig(): Promise<WalletConfig> {
 
 /** How outside apps such as Zaprite pay this node. Both can only receive. */
 export type Connections = {
-    /** Receive-only Nostr Wallet Connect; null when WALLET_NWC_RELAY is unset. */
-    nwc: { uri: string; relay: string; methods: string[] } | null;
+    /** Receive-only Nostr Wallet Connect; null when WALLET_NWC_RELAYS is unset. */
+    nwc: { uri: string; relays: string[]; methods: string[] } | null;
     /** user@domain; null when WALLET_LNURL_USERNAME is unset. */
     lightning_address: string | null;
 };

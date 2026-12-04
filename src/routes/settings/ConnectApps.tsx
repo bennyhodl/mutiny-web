@@ -68,7 +68,7 @@ export function ConnectApps() {
                                         <Show
                                             when={c().nwc}
                                             fallback={
-                                                <Off env="WALLET_NWC_RELAY" />
+                                                <Off env="WALLET_NWC_RELAYS" />
                                             }
                                         >
                                             {(nwc) => (
@@ -90,9 +90,11 @@ export function ConnectApps() {
                                                     <div class="flex flex-col gap-1 p-4">
                                                         <TinyText>
                                                             {i18n.t(
-                                                                "settings.connect_apps.relay"
+                                                                "settings.connect_apps.relays"
                                                             )}{" "}
-                                                            {nwc().relay}
+                                                            {nwc().relays.join(
+                                                                ", "
+                                                            )}
                                                         </TinyText>
                                                         <TinyText>
                                                             {i18n.t(

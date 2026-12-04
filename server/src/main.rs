@@ -88,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
     let connections = json!({
         "nwc": nwc.as_ref().map(|n| json!({
             "uri": n.uri().to_string(),
-            "relay": n.relay().to_string(),
+            "relays": n.relays().iter().map(|r| r.to_string()).collect::<Vec<_>>(),
             "methods": nwc::Nwc::method_names(),
         })),
         "lightning_address": lightning_address,
