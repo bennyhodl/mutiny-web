@@ -34,14 +34,16 @@ async fn zaprite_gets_paid_over_nwc_and_lightning_address() {
     let merchant = LdkServerHandle::start(&bitcoind).await;
     setup_funded_channel(&bitcoind, &payer, &merchant, 1_000_000).await;
 
-    let relay = LocalRelay::new();
-    relay.run().await.unwrap();
-    let relay_url = relay.url().await;
+    // Two relays, so we can tell the wallet answers on each, not just the first.
+    let (first, second) = (LocalRelay::new(), LocalRelay::new());
+    first.run().await.unwrap();
+    second.run().await.unwrap();
+    let relay_urls = vec![first.url().await, second.url().await];
 
-    let relay = relay_url.to_string();
+    let relays = format!("{},{}", relay_urls[0], relay_urls[1]);
     let sidecar = Sidecar::start(
         &merchant,
-        &[("WALLET_NWC_RELAY", relay.as_str()), ("WALLET_LNURL_USERNAME", USERNAME)],
+        &[("WALLET_NWC_RELAYS", relays.as_str()), ("WALLET_LNURL_USERNAME", USERNAME)],
     )
     .await;
     let connections = sidecar.get("/api/connections").await;
@@ -50,14 +52,19 @@ async fn zaprite_gets_paid_over_nwc_and_lightning_address() {
     assert_eq!(lightning_address, format!("{USERNAME}@127.0.0.1"));
 
     let uri = NostrWalletConnectUri::parse(connections["nwc"]["uri"].as_str().unwrap()).unwrap();
-    assert_eq!(uri.relays, vec![relay_url.clone()]);
+    assert_eq!(uri.relays, relay_urls);
     assert_eq!(uri.lud16.as_deref(), Some(lightning_address));
 
-    // Zaprite's NWC client may speak either cipher, so both must work end to end.
-    let nip44 = NostrWalletConnect::new(uri.clone());
-    let nip04 = NostrWalletConnect::builder(uri.clone()).force_nip04().build();
-    for (wallet, cipher) in [(&nip44, "nip44_v2"), (&nip04, "nip04")] {
-        receive_over_nwc(wallet, &uri, &payer, cipher).await;
+    // Zaprite's NWC client may speak either cipher, so both must work end to end:
+    // one over each relay, each client knowing only its own.
+    let over = |relay: usize| NostrWalletConnectUri {
+        relays: vec![relay_urls[relay].clone()],
+        ..uri.clone()
+    };
+    let nip44 = NostrWalletConnect::new(over(0));
+    let nip04 = NostrWalletConnect::builder(over(1)).force_nip04().build();
+    for (wallet, relay, cipher) in [(&nip44, 0, "nip44_v2"), (&nip04, 1, "nip04")] {
+        receive_over_nwc(wallet, &over(relay), &payer, cipher).await;
     }
 
     receive_over_lightning_address(&sidecar, &payer).await;

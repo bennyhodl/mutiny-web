@@ -51,13 +51,18 @@ fn methods() -> Vec<Method> {
 const NOTIFICATIONS: &str = "payment_received";
 
 pub struct Settings {
-    relay: RelayUrl,
+    /// Apps reach the wallet over any of these; requests and replies go over all.
+    relays: Vec<RelayUrl>,
     wallet: Keys,
     connection: Keys,
 }
 
 impl Settings {
-    pub fn from_mnemonic(relay: RelayUrl, mnemonic: &str, connection: u32) -> anyhow::Result<Self> {
+    pub fn from_mnemonic(
+        relays: Vec<RelayUrl>,
+        mnemonic: &str,
+        connection: u32,
+    ) -> anyhow::Result<Self> {
         let derive = |r#type, index| {
             Keys::from_mnemonic_advanced(
                 mnemonic.trim(),
@@ -68,7 +73,7 @@ impl Settings {
             )
         };
         Ok(Self {
-            relay,
+            relays,
             wallet: derive(WALLET_KEY_TYPE, 0)?,
             connection: derive(CONNECTION_KEY_TYPE, connection)?,
         })
@@ -89,14 +94,14 @@ impl Nwc {
     pub fn uri(&self) -> NostrWalletConnectUri {
         NostrWalletConnectUri::new(
             self.settings.wallet.public_key(),
-            vec![self.settings.relay.clone()],
+            self.settings.relays.clone(),
             self.settings.connection.secret_key().clone(),
             self.lightning_address.clone(),
         )
     }
 
-    pub fn relay(&self) -> &RelayUrl {
-        &self.settings.relay
+    pub fn relays(&self) -> &[RelayUrl] {
+        &self.settings.relays
     }
 
     pub fn method_names() -> Vec<String> {
@@ -117,8 +122,12 @@ impl Nwc {
         invoices: Arc<Invoices>,
         ldk: Arc<LdkServerClient>,
     ) -> anyhow::Result<()> {
+        // One client over every relay. It reports each event once, whichever relay
+        // it came from first, so a request sent over several is answered once.
         let relay = Client::new();
-        relay.add_relay(&self.settings.relay).await?;
+        for url in &self.settings.relays {
+            relay.add_relay(url).await?;
+        }
         relay.connect().and_wait(Duration::from_secs(10)).await;
 
         if let Err(e) = relay.send_event(&self.info_event()?).await {
@@ -133,9 +142,10 @@ impl Nwc {
                     .since(Timestamp::now()),
             )
             .await?;
+        let relays: Vec<String> = self.settings.relays.iter().map(|r| r.to_string()).collect();
         tracing::info!(
             "nwc: serving on {} as {}",
-            self.settings.relay,
+            relays.join(", "),
             self.settings.wallet.public_key()
         );
 
@@ -505,9 +515,9 @@ mod tests {
     /// were cross-checked with an independent BIP-32 derivation of these paths.
     #[test]
     fn keys_are_pinned_to_the_mnemonic() {
-        let relay = RelayUrl::parse("wss://relay.example.com").unwrap();
-        let first = Settings::from_mnemonic(relay.clone(), MNEMONIC, 0).unwrap();
-        let rotated = Settings::from_mnemonic(relay, MNEMONIC, 1).unwrap();
+        let relays = vec![RelayUrl::parse("wss://relay.example.com").unwrap()];
+        let first = Settings::from_mnemonic(relays.clone(), MNEMONIC, 0).unwrap();
+        let rotated = Settings::from_mnemonic(relays, MNEMONIC, 1).unwrap();
 
         assert_eq!(
             first.wallet.public_key().to_hex(),

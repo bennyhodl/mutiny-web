@@ -30,7 +30,7 @@ pub struct Config {
     /// the sidecar serves the SPA from "/" so one binary hosts both. Set via WEB_DIR.
     pub web_dir: Option<PathBuf>,
     pub auth: Auth,
-    /// Nostr Wallet Connect, when WALLET_NWC_RELAY is set.
+    /// Nostr Wallet Connect, when WALLET_NWC_RELAYS (comma-separated) is set.
     pub nwc: Option<crate::nwc::Settings>,
     /// Lightning Address, when WALLET_LNURL_USERNAME is set.
     pub lnurl: Option<crate::lnurl::Settings>,
@@ -307,11 +307,20 @@ impl Config {
         let auth = load_auth(public_url.as_deref())?;
 
         // NWC keys come from ldk-server's own mnemonic, so there is one seed to back up.
-        let nwc = match set_var("WALLET_NWC_RELAY") {
+        let nwc = match set_var("WALLET_NWC_RELAYS") {
             None => None,
-            Some(relay) => {
-                let relay = nostr::types::RelayUrl::parse(relay.trim())
-                    .map_err(|e| anyhow::anyhow!("WALLET_NWC_RELAY is not a relay URL ({e})"))?;
+            Some(list) => {
+                let relays = list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| {
+                        nostr::types::RelayUrl::parse(r).map_err(|e| {
+                            anyhow::anyhow!("WALLET_NWC_RELAYS: {r} is not a relay URL ({e})")
+                        })
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                anyhow::ensure!(!relays.is_empty(), "WALLET_NWC_RELAYS lists no relay");
                 let mnemonic_path = std::env::var("LDK_MNEMONIC_PATH")
                     .map(PathBuf::from)
                     .unwrap_or_else(|_| storage_dir.join("keys_mnemonic"));
@@ -328,7 +337,7 @@ impl Config {
                     })?,
                     None => 0,
                 };
-                Some(crate::nwc::Settings::from_mnemonic(relay, &mnemonic, connection)?)
+                Some(crate::nwc::Settings::from_mnemonic(relays, &mnemonic, connection)?)
             }
         };
 
