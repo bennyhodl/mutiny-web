@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 ///   - storage_dir:  [storage.disk] dir_path in that config, else <default_data_dir>
 ///   - network:      [node] network in that config, else auto-detected
 ///   - tls.crt:      <storage_dir>/tls.crt
-///   - api_key:      <storage_dir>/<network>/api_key   (note: in the network subdir!)
+///   - macaroon:     <storage_dir>/<network>/macaroons/admin.macaroon
 ///   - gRPC addr:    [node] grpc_service_address, else 127.0.0.1:3536
 ///
 /// where <default_data_dir> is:
@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub grpc_address: String,
     pub tls_cert: Vec<u8>,
-    pub api_key: String,
+    /// ldk-server's admin macaroon, hex. main.rs derives narrower ones from it.
+    pub macaroon: String,
     pub network: String,
     pub port: u16,
     pub web_origin: String,
@@ -37,7 +38,7 @@ pub struct Config {
 
 /// Who is allowed to drive the node.
 ///
-/// This sidecar holds ldk-server's api_key, so anything that reaches `/api/rpc/*`
+/// This sidecar holds ldk-server's admin macaroon, so anything that reaches `/api/rpc/*`
 /// can spend from the node. Auth is therefore **required by default** —
 /// `WALLET_AUTH=off` is the only way to disable it, and doing so also forces the
 /// listener onto loopback (see main.rs).
@@ -254,7 +255,7 @@ impl Config {
             )
         })?;
 
-        // 5. network: env > config > auto-detect the subdir holding an api_key.
+        // 5. network: env > config > auto-detect the subdir holding an admin macaroon.
         let network = std::env::var("LDK_NETWORK")
             .ok()
             .or(node.network)
@@ -266,22 +267,34 @@ impl Config {
                 )
             })?;
 
-        // 6. api_key: env (hex) > env path > <storage_dir>/<network>/api_key.
-        let api_key = if let Ok(key) = std::env::var("LDK_API_KEY") {
-            key
-        } else {
-            let api_key_path = std::env::var("LDK_API_KEY_PATH")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| storage_dir.join(&network).join("api_key"));
-            let bytes = fs::read(&api_key_path).map_err(|e| {
-                anyhow::anyhow!(
-                    "reading api_key at {} ({e}). Override with LDK_API_KEY or LDK_API_KEY_PATH.",
-                    api_key_path.display()
-                )
-            })?;
-            // 32 raw bytes; ldk-server uses their lowercase hex as the HMAC key.
-            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        // 6. macaroon: env (hex) > env path > <storage_dir>/<network>/macaroons/admin.macaroon.
+        if std::env::var_os("LDK_API_KEY").is_some()
+            || std::env::var_os("LDK_API_KEY_PATH").is_some()
+        {
+            anyhow::bail!(
+                "LDK_API_KEY and LDK_API_KEY_PATH are gone: ldk-server authenticates with \
+                 macaroons now. Use LDK_MACAROON or LDK_MACAROON_PATH."
+            );
+        }
+        let (macaroon, source) = match set_var("LDK_MACAROON") {
+            Some(token) => (token, "LDK_MACAROON".to_string()),
+            None => {
+                let path = std::env::var("LDK_MACAROON_PATH")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| admin_macaroon_path(&storage_dir, &network));
+                let token = fs::read_to_string(&path).map_err(|e| {
+                    anyhow::anyhow!(
+                        "reading the admin macaroon at {} ({e}). ldk-server writes it on \
+                         startup. Override with LDK_MACAROON or LDK_MACAROON_PATH.",
+                        path.display()
+                    )
+                })?;
+                (token, path.display().to_string())
+            }
         };
+        let macaroon = macaroon.trim().to_string();
+        ldk_server_client::macaroon::parse_reusable_macaroon(&macaroon)
+            .map_err(|e| anyhow::anyhow!("invalid macaroon from {source}: {e}"))?;
 
         let port = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8890);
         let web_origin =
@@ -335,7 +348,7 @@ impl Config {
         Ok(Self {
             grpc_address,
             tls_cert,
-            api_key,
+            macaroon,
             network,
             port,
             web_origin,
@@ -353,12 +366,16 @@ fn set_var(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// Find the single network subdir under `storage_dir` that contains an `api_key` file.
+fn admin_macaroon_path(storage_dir: &Path, network: &str) -> PathBuf {
+    storage_dir.join(network).join("macaroons").join("admin.macaroon")
+}
+
+/// Find the single network subdir under `storage_dir` that holds an admin macaroon.
 fn detect_network(storage_dir: &Path) -> Option<String> {
     let found: Vec<&str> = NETWORKS
         .iter()
         .copied()
-        .filter(|net| storage_dir.join(net).join("api_key").exists())
+        .filter(|net| admin_macaroon_path(storage_dir, net).exists())
         .collect();
     match found.as_slice() {
         [one] => Some((*one).to_string()),

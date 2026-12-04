@@ -20,6 +20,7 @@ import {
     OnchainSendResponse,
     OpenChannelResponse,
     Payment,
+    paymentByHash,
     rpc,
     RpcError,
     SendResponse
@@ -48,32 +49,6 @@ export function txidToPaymentId(txid: string): string {
     return txid.match(/../g)!.reverse().join("");
 }
 
-const KNOWN_ONCHAIN_KEY = "known_onchain_txids";
-
-/**
- * ldk-server only lists payments that produced a node event, and on-chain
- * transactions produce none. We keep the txids we learn about (our own sends)
- * so the activity list can still show them.
- */
-function knownOnchainTxids(): string[] {
-    try {
-        return JSON.parse(localStorage.getItem(KNOWN_ONCHAIN_KEY) ?? "[]");
-    } catch {
-        return [];
-    }
-}
-
-export function rememberOnchainTxid(txid: string): void {
-    const known = knownOnchainTxids();
-    if (!known.includes(txid)) {
-        known.unshift(txid);
-        localStorage.setItem(
-            KNOWN_ONCHAIN_KEY,
-            JSON.stringify(known.slice(0, 200))
-        );
-    }
-}
-
 function msatToSats(msat?: number): bigint {
     if (msat === undefined || msat === null) return 0n;
     return BigInt(Math.floor(msat / 1000));
@@ -96,8 +71,9 @@ function paymentKind(p: Payment) {
 function paymentMethod(p: Payment): string {
     const k = paymentKind(p);
     if (k.onchain) return "On-chain";
+    if (k.bolt11?.counterparty_skimmed_fee_msat != null)
+        return "Lightning (JIT channel)";
     if (k.bolt11) return "Lightning";
-    if (k.bolt11_jit) return "Lightning (JIT channel)";
     if (k.bolt12_offer) return "BOLT12 offer";
     if (k.bolt12_refund) return "BOLT12 refund";
     if (k.spontaneous) return "Keysend";
@@ -108,7 +84,6 @@ function paymentHash(p: Payment): string | undefined {
     const k = paymentKind(p);
     return (
         k.bolt11?.hash ??
-        k.bolt11_jit?.hash ??
         k.bolt12_offer?.hash ??
         k.bolt12_refund?.hash ??
         k.spontaneous?.hash
@@ -119,7 +94,6 @@ function paymentPreimage(p: Payment): string | undefined {
     const k = paymentKind(p);
     return (
         k.bolt11?.preimage ??
-        k.bolt11_jit?.preimage ??
         k.bolt12_offer?.preimage ??
         k.bolt12_refund?.preimage ??
         k.spontaneous?.preimage
@@ -130,7 +104,7 @@ export function paymentToInvoice(p: Payment, bolt11?: string): MutinyInvoice {
     const status = paymentStatus(p);
     return {
         bolt11,
-        payment_hash: paymentHash(p) ?? p.id,
+        payment_hash: paymentHash(p) ?? p.payment_id,
         preimage: paymentPreimage(p),
         amount_sats: msatToSats(p.amount_msat),
         fees_paid: p.fee_paid_msat ? msatToSats(p.fee_paid_msat) : undefined,
@@ -148,7 +122,7 @@ export function paymentToActivity(p: Payment): ActivityItem {
     const onchain = k.onchain;
     return {
         kind: onchain ? "OnChain" : "Lightning",
-        id: onchain ? onchain.txid : p.id,
+        id: onchain ? onchain.txid : p.payment_id,
         amount_sats: Number(msatToSats(p.amount_msat)),
         fee_sats: p.fee_paid_msat
             ? Number(msatToSats(p.fee_paid_msat))
@@ -227,34 +201,71 @@ export async function get_balance(): Promise<MutinyBalance> {
 
 // ---- Payments history --------------------------------------------------------
 
-export async function get_activity(limit: number): Promise<ActivityItem[]> {
-    const items: ActivityItem[] = [];
-    let page_token: ListPaymentsResponse["next_page_token"] | undefined;
-    // ldk-server pages newest first; keep pulling until we have `limit`.
-    for (let i = 0; i < 10 && items.length < limit; i++) {
+/** The node's payments, newest first: every page, or until `limit` is reached. */
+async function list_payments(limit = Infinity): Promise<Payment[]> {
+    const payments: Payment[] = [];
+    let page_token: string | undefined;
+    do {
         const res = await rpc<ListPaymentsResponse>(
             "ListPayments",
             page_token ? { page_token } : {}
         );
-        for (const p of res.payments ?? []) {
-            items.push(paymentToActivity(p));
-        }
+        payments.push(...(res.payments ?? []));
         page_token = res.next_page_token;
-        if (!page_token) break;
-    }
+    } while (page_token && payments.length < limit);
+    return payments;
+}
 
-    // On-chain sends we made from this wallet.
-    const onchain = await Promise.all(
-        knownOnchainTxids()
-            .slice(0, limit)
-            .map((txid) => get_payment(txidToPaymentId(txid)))
-    );
-    for (const p of onchain) {
-        if (p) items.push(paymentToActivity(p));
-    }
-
+/** Lightning and on-chain payments alike, newest first. */
+export async function get_activity(limit: number): Promise<ActivityItem[]> {
+    const items = (await list_payments(limit)).map(paymentToActivity);
     items.sort((a, b) => b.last_updated - a.last_updated);
     return items.slice(0, limit);
+}
+
+/** Exact sats from msat, keeping any fraction: 21500 -> "21.5". */
+function msatToSatsExact(msat?: number): string {
+    if (msat === undefined || msat === null) return "";
+    const whole = Math.floor(msat / 1000);
+    const frac = msat % 1000;
+    return frac
+        ? `${whole}.${String(frac).padStart(3, "0").replace(/0+$/, "")}`
+        : String(whole);
+}
+
+function csvField(value: string): string {
+    return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+/** Every payment the node knows, as CSV with a header row. */
+export async function export_transactions_csv(): Promise<string> {
+    const header = [
+        "date_utc",
+        "type",
+        "direction",
+        "status",
+        "amount_sats",
+        "fee_sats",
+        "payment_hash",
+        "txid",
+        "preimage",
+        "payment_id"
+    ];
+    const rows = (await list_payments()).map((p) => [
+        new Date(p.latest_update_timestamp * 1000).toISOString(),
+        paymentMethod(p),
+        p.direction.toLowerCase(),
+        p.status.toLowerCase(),
+        msatToSatsExact(p.amount_msat),
+        msatToSatsExact(p.fee_paid_msat),
+        paymentHash(p) ?? "",
+        paymentKind(p).onchain?.txid ?? "",
+        paymentPreimage(p) ?? "",
+        p.payment_id
+    ]);
+    return [header, ...rows]
+        .map((row) => row.map(csvField).join(","))
+        .join("\n");
 }
 
 export async function get_payment(id: string): Promise<Payment | undefined> {
@@ -269,29 +280,23 @@ export async function get_payment(id: string): Promise<Payment | undefined> {
     }
 }
 
-/** Look up a payment by its payment hash (the payment id for Lightning). */
-export async function get_invoice_by_hash(
-    hash: string
+/** Look up a Lightning payment by its payment id, as the activity list holds it. */
+export async function get_invoice_by_id(
+    id: string
 ): Promise<MutinyInvoice | undefined> {
-    const p = await get_payment(hash);
+    const p = await get_payment(id);
     return p ? paymentToInvoice(p) : undefined;
 }
 
-/** Look up the payment that belongs to a BOLT11 invoice string. */
-export async function get_invoice(
-    bolt11: string
+/**
+ * Look up the payment for an invoice we issued, by its payment hash. A received
+ * payment's id is no longer its hash, so the sidecar finds it.
+ */
+export async function get_invoice_by_hash(
+    hash: string
 ): Promise<MutinyInvoice | undefined> {
-    const decoded = await rpc<DecodeInvoiceResponse>("DecodeInvoice", {
-        invoice: bolt11
-    });
-    const p = await get_payment(decoded.payment_hash);
-    if (!p) return undefined;
-    const inv = paymentToInvoice(p, bolt11);
-    inv.description = decoded.description;
-    inv.expire = decoded.timestamp + decoded.expiry;
-    inv.expired = decoded.is_expired;
-    inv.payee_pubkey = decoded.destination;
-    return inv;
+    const { payment } = await paymentByHash(hash);
+    return payment ? paymentToInvoice(payment) : undefined;
 }
 
 export async function get_transaction(
@@ -474,10 +479,9 @@ export async function send_to_address(
 ): Promise<string> {
     const res = await rpc<OnchainSendResponse>("OnchainSend", {
         address,
-        amount_sats: Number(amount_sats),
+        amount: { amount_sats: Number(amount_sats) },
         fee_rate_sat_per_vb
     });
-    rememberOnchainTxid(res.txid);
     return res.txid;
 }
 
@@ -487,10 +491,9 @@ export async function sweep_wallet(
 ): Promise<string> {
     const res = await rpc<OnchainSendResponse>("OnchainSend", {
         address,
-        send_all: true,
+        amount: { all_funds: {} },
         fee_rate_sat_per_vb
     });
-    rememberOnchainTxid(res.txid);
     return res.txid;
 }
 
@@ -510,7 +513,7 @@ export async function open_channel(
     const res = await rpc<OpenChannelResponse>("OpenChannel", {
         node_pubkey,
         address,
-        channel_amount_sats: Number(amount_sats),
+        amount: { channel_amount_sats: Number(amount_sats) },
         announce_channel: announce,
         disable_counterparty_reserve: false
     });

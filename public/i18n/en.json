@@ -280,7 +280,8 @@
         },
         "start_a_chat": "Start a chat?",
         "start_a_chat_are_you_sure": "This user isn't in your contact list.",
-        "federation_message": "Federation Message"
+        "federation_message": "Federation Message",
+        "export_csv": "Export CSV"
     },
     "scanner": {
         "paste": "Paste Something",
@@ -696,6 +697,29 @@
             "relay": "Relay",
             "lightning_address": "Lightning Address",
             "off": "Off. Set {{env}} on the sidecar to enable it."
+        },
+        "access_tokens": {
+            "title": "Access tokens",
+            "caption": "Let other apps reach the node with limited permissions",
+            "description": "A token lets an outside app call this node directly with only the permissions you grant. Revoke it to cut the app off.",
+            "tokens": "Tokens",
+            "this_wallet": "this wallet",
+            "create": "Create token",
+            "name_placeholder": "Name, e.g. website",
+            "revoke": "Revoke",
+            "revoke_confirm": "Revoke \"{{name}}\"? Any app using it loses access at once.",
+            "created": "New token: {{name}}",
+            "shown_once": "Copy the token now. The node does not keep it, so it is not shown again. Treat it like a password.",
+            "token": "Token (hex)",
+            "tls_cert": "Node TLS certificate (pin this)",
+            "grpc_address": "gRPC address, as the sidecar reaches it",
+            "presets": {
+                "readonly": "Read only",
+                "invoice": "Invoice",
+                "admin": "Admin",
+                "custom": "Custom",
+                "custom_caption": "Pick each permission"
+            }
         }
     },
     "swap": {

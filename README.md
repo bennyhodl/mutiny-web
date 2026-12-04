@@ -8,31 +8,36 @@ It used to embed a node as WebAssembly. That runtime is gone. Instead, a small R
 
 ```
 ┌──────────────────────┐   JSON + SSE    ┌───────────────────┐   gRPC / HTTP2 / TLS   ┌────────────┐
-│  mutiny-web (Solid)  │ ──────────────▶ │  mutiny-sidecar   │ ──── + HMAC x-auth ──▶ │ ldk-server │
+│  mutiny-web (Solid)  │ ──────────────▶ │  mutiny-sidecar   │ ───── + macaroon ────▶ │ ldk-server │
 │  browser / Capacitor │ ◀────────────── │  (server/, Rust)  │ ◀───────────────────── │  :3536     │
 └──────────────────────┘                 └───────────────────┘   (cert pinned)        └────────────┘
 ```
 
 A browser cannot speak native gRPC, cannot pin a self-signed certificate, and must never
-hold the ldk-server `api_key`. The sidecar does all three with the official
+hold ldk-server's admin macaroon. The sidecar does all three with the official
 `ldk-server-client` crate, and exposes:
 
-| Route                    | What                                                |
-| ------------------------ | --------------------------------------------------- |
-| `POST /api/rpc/<Method>` | One JSON endpoint per ldk-server RPC                |
-| `GET  /api/events`       | Node events as Server-Sent Events                   |
-| `GET  /api/config`       | `{ network }`                                       |
-| `POST /api/auth/login`   | Password sign-in, sets an `HttpOnly` session cookie |
-| `GET  /api/connections`  | NWC connection string and Lightning Address         |
-| `/.well-known/lnurlp/*`  | Lightning Address, public (see Taking payments)     |
-| `/`                      | The built web app (when `WEB_DIR` is set)           |
+| Route                              | What                                                                   |
+| ---------------------------------- | ---------------------------------------------------------------------- |
+| `POST /api/rpc/<Method>`           | One JSON endpoint per ldk-server RPC                                   |
+| `GET  /api/events`                 | Node events as Server-Sent Events                                      |
+| `GET  /api/config`                 | `{ network }`                                                          |
+| `POST /api/auth/login`             | Password sign-in, sets an `HttpOnly` session cookie                    |
+| `GET  /api/connections`            | NWC connection string and Lightning Address                            |
+| `GET  /api/access`                 | Permissions, presets, `tls.crt` and gRPC address for new access tokens |
+| `GET  /api/payment-by-hash/<hash>` | The newest payment with this hash, like `GetPaymentDetails`            |
+| `/.well-known/lnurlp/*`            | Lightning Address, public (see Taking payments)                        |
+| `/`                                | The built web app (when `WEB_DIR` is set)                              |
 
 ## What the wallet does
 
 - Balances: on-chain, Lightning, pending channel closes
 - Receive: BOLT11 invoice, on-chain address (BIP21), BOLT12 offer
 - Send: BOLT11, BOLT12 offer, keysend to a node id, on-chain address, BIP21
-- Activity list and payment details
+- Activity list and payment details; export every payment as CSV
+- Access tokens: create macaroons for outside apps from ldk-server's presets or chosen
+  permissions, list them, revoke them (Settings → Access tokens). The token is shown once,
+  with the node's `tls.crt` and gRPC address
 - Channels: list, open, close, force close; peers: connect, disconnect
 - Node info and sign-out
 - Take payments from apps such as Zaprite: Nostr Wallet Connect and a Lightning Address,
@@ -48,7 +53,7 @@ seed.
 
 See the [ldk-server docs](https://github.com/lightningdevkit/ldk-server/tree/main/docs).
 The sidecar reads ldk-server's `config.toml` to find the data dir, network, gRPC address,
-`tls.crt` and `api_key`.
+`tls.crt` and the admin macaroon (`<network>/macaroons/admin.macaroon`).
 
 ### 2. Run the sidecar
 
@@ -134,7 +139,12 @@ override with `LDK_MNEMONIC_PATH`), so there is still one seed to back up. The p
 NIP-06 on a dedicated account: the wallet key is `m/44'/1237'/47'/0/0`, the connection key
 `m/44'/1237'/47'/1/<n>`. The connection string is a credential. To revoke it, set
 `WALLET_NWC_CONNECTION=<n+1>` and paste the new one into the app. This means the sidecar
-reads the node's master secret; it already held the api_key, which can spend everything.
+reads the node's master secret; it already held the admin macaroon, which can spend everything.
+
+NWC and the Lightning Address talk to ldk-server with their own macaroon, derived from the
+admin one at startup and limited to `node:read`, `invoices:create`, `payments:read`,
+`utilities:read` and `events:read`. ldk-server itself refuses anything that moves funds
+from them, whatever the sidecar code does.
 
 `cargo test` in `server/` runs both flows end to end: the real sidecar binary against a
 real bitcoind and two ldk-server nodes over a funded channel, paired the way Zaprite

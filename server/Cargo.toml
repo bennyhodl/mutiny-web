@@ -9,8 +9,8 @@ description = "Sidecar that lets the mutiny-web wallet drive an ldk-server node.
 # TLS cert pinning, and the HMAC `x-auth` signing. The `serde` feature makes every
 # proto request/response (de)serialize as JSON, so this sidecar is a thin
 # JSON <-> typed-RPC translator.
-ldk-server-client = { git = "https://github.com/lightningdevkit/ldk-server", rev = "4cf8167e2460df49b92566ee8af3ebc95d652f79", features = ["serde"] }
-ldk-server-grpc = { git = "https://github.com/lightningdevkit/ldk-server", rev = "4cf8167e2460df49b92566ee8af3ebc95d652f79", features = ["serde"] }
+ldk-server-client = { git = "https://github.com/lightningdevkit/ldk-server", rev = "d7e7a2e708664af922c53c786ad6a5df622f5dd8", features = ["serde"] }
+ldk-server-grpc = { git = "https://github.com/lightningdevkit/ldk-server", rev = "d7e7a2e708664af922c53c786ad6a5df622f5dd8", features = ["serde"] }
 
 axum = { version = "0.7", features = ["json"] }
 axum-extra = { version = "0.9", features = ["cookie"] }
@@ -43,7 +43,7 @@ uuid = { version = "1.26.1", features = ["v4", "v5"] }
 [dev-dependencies]
 # ldk-server's own e2e harness: a real bitcoind, real ldk-server nodes, a funded
 # channel. Same repo and revision as ldk-server-client above.
-e2e-tests = { git = "https://github.com/lightningdevkit/ldk-server", rev = "4cf8167e2460df49b92566ee8af3ebc95d652f79" }
+e2e-tests = { git = "https://github.com/lightningdevkit/ldk-server", rev = "d7e7a2e708664af922c53c786ad6a5df622f5dd8" }
 # What an NWC app (Zaprite) uses to talk to us, and a relay for it to talk over.
 nwc = "0.45"
 nostr-sdk = { version = "0.45", features = ["local-relay"] }

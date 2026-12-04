@@ -1,6 +1,6 @@
 // Typed client for the mutiny-sidecar. The browser only ever speaks plain JSON
 // to the sidecar (same-origin in prod, Vite proxy in dev) — the sidecar holds the
-// ldk-server secrets and does the gRPC / TLS / HMAC work.
+// ldk-server secrets and does the gRPC / TLS / macaroon work.
 //
 // The JSON shape is ldk-server-grpc's serde representation (snake_case), so these
 // types mirror the proto field names. Only the fields the wallet uses are typed.
@@ -120,7 +120,59 @@ export async function connections(): Promise<Connections> {
     return res.json();
 }
 
+/**
+ * The node's newest Lightning payment with this hash. ldk-server only looks
+ * payments up by id, and a received payment's id is not its hash.
+ */
+export async function paymentByHash(
+    hash: string
+): Promise<GetPaymentDetailsResponse> {
+    const res = await fetch(`/api/payment-by-hash/${encodeURIComponent(hash)}`);
+    if (!res.ok) throw await toRpcError(res);
+    return res.json();
+}
+
+/** What the Access tokens page needs besides the macaroon RPCs. */
+export type Access = {
+    /** Every permission ldk-server accepts, `admin` included. */
+    permissions: string[];
+    /** ldk-server's named permission sets, least access first. */
+    presets: { name: string; permissions: string[] }[];
+    /** The node's gRPC address, as the sidecar reaches it. */
+    grpc_address: string;
+    /** The node's TLS certificate (PEM). Clients pin it. */
+    tls_cert: string;
+};
+
+export async function access(): Promise<Access> {
+    const res = await fetch("/api/access");
+    if (!res.ok) throw await toRpcError(res);
+    return res.json();
+}
+
 // ---- Response types (subset) ----------------------------------------------
+
+export interface MacaroonInfo {
+    /** Hex; what RevokeMacaroon takes. */
+    id: string;
+    name: string;
+    permissions: string[];
+    caveats: string[];
+}
+
+export interface CreateMacaroonResponse {
+    macaroon?: MacaroonInfo;
+    /** The hex token. The node does not keep it; it is shown once. */
+    token: string;
+}
+
+export interface ListMacaroonsResponse {
+    macaroons: MacaroonInfo[];
+}
+
+export interface GetPermissionsResponse {
+    macaroon?: MacaroonInfo;
+}
 
 export interface BestBlock {
     block_hash: string;
@@ -191,10 +243,11 @@ export interface PaymentKind {
                 };
             };
         };
-        bolt11?: { hash: string; preimage?: string; secret?: string };
-        bolt11_jit?: {
+        bolt11?: {
             hash: string;
             preimage?: string;
+            secret?: string;
+            /** Set only on inbound payments that opened an LSPS2 JIT channel. */
             counterparty_skimmed_fee_msat?: number;
         };
         bolt12_offer?: { hash?: string; preimage?: string; offer_id: string };
@@ -204,7 +257,7 @@ export interface PaymentKind {
 }
 
 export interface Payment {
-    id: string;
+    payment_id: string;
     kind?: PaymentKind;
     amount_msat?: number;
     fee_paid_msat?: number;
@@ -213,14 +266,10 @@ export interface Payment {
     latest_update_timestamp: number;
 }
 
-export interface PageToken {
-    token: string;
-    index: number;
-}
-
 export interface ListPaymentsResponse {
     payments: Payment[];
-    next_page_token?: PageToken;
+    /** Opaque; pass back as `page_token`. */
+    next_page_token?: string;
 }
 
 export interface GetPaymentDetailsResponse {

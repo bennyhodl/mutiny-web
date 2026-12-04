@@ -91,6 +91,11 @@ export function Settings() {
                             caption: i18n.t("settings.connect_apps.caption")
                         },
                         {
+                            href: "/settings/access-tokens",
+                            text: i18n.t("settings.access_tokens.title"),
+                            caption: i18n.t("settings.access_tokens.caption")
+                        },
+                        {
                             href: "/settings/security",
                             text: i18n.t("settings.security.title"),
                             caption: i18n.t("settings.security.caption")

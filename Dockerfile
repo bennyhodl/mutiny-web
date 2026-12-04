@@ -1,6 +1,6 @@
 # Single image: the mutiny-sidecar serves the built web app and proxies the
 # wallet's JSON calls to ldk-server. Mount ldk-server's data dir read-only so
-# the sidecar can read tls.crt and <network>/api_key.
+# the sidecar can read tls.crt and <network>/macaroons/admin.macaroon.
 #
 #   docker build -t mutiny-web .
 #   docker run -p 8890:8890 \
