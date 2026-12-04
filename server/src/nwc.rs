@@ -266,37 +266,36 @@ impl Nwc {
                     continue;
                 }
             };
-            while let Some(Ok(envelope)) = stream.next_message().await {
+            while let Some(message) = stream.next_message().await {
+                let envelope = match message {
+                    Ok(envelope) => envelope,
+                    Err(e) => {
+                        tracing::warn!("nwc: ldk-server event stream ended: {e}");
+                        break;
+                    }
+                };
                 let Some(event_envelope::Event::PaymentReceived(received)) = envelope.event else {
                     continue;
                 };
-                let Some(payment_hash) = received.payment.as_ref().and_then(invoices::payment_hash)
-                else {
+                // The event carries the node's record, so no lookup is needed.
+                let Some(invoice) = received.payment.as_ref().and_then(|p| invoices.join(p)) else {
                     continue;
                 };
-                if let Err(e) = self.notify(&relay, &invoices, &payment_hash).await {
-                    tracing::warn!("nwc: notifying payment {payment_hash} failed: {e:#}");
+                if let Err(e) = self.notify(&relay, &invoice).await {
+                    tracing::warn!("nwc: notifying payment {} failed: {e:#}", invoice.payment_hash);
                 }
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 
-    async fn notify(
-        &self,
-        relay: &Client,
-        invoices: &Invoices,
-        payment_hash: &str,
-    ) -> anyhow::Result<()> {
-        let Some(invoice) = invoices.lookup(payment_hash).await? else {
-            return Ok(());
-        };
+    async fn notify(&self, relay: &Client, invoice: &Invoice) -> anyhow::Result<()> {
         if !invoice.incoming || invoice.state != State::Settled {
             return Ok(());
         }
         let notification = Notification {
             notification_type: NotificationType::PaymentReceived,
-            notification: NotificationResult::PaymentReceived(payment_notification(&invoice)),
+            notification: NotificationResult::PaymentReceived(payment_notification(invoice)),
         }
         .as_json();
 

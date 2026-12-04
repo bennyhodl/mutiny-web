@@ -5,11 +5,13 @@
 //! Connect next. Both must hand out an invoice, let the payer pay it, and then
 //! prove settlement with a preimage. The NWC side must also refuse to spend.
 
+mod common;
+
 use std::pin::Pin;
-use std::process::{Child, Command};
 use std::time::Duration;
 
-use e2e_tests::{find_available_port, setup_funded_channel, LdkServerHandle, TestBitcoind};
+use common::{get_json, poll, Sidecar};
+use e2e_tests::{setup_funded_channel, LdkServerHandle, TestBitcoind};
 use futures::{Stream, StreamExt};
 use ldk_server_grpc::api::{Bolt11SendRequest, DecodeInvoiceRequest};
 use nostr::nips::nip47::{
@@ -36,7 +38,12 @@ async fn zaprite_gets_paid_over_nwc_and_lightning_address() {
     relay.run().await.unwrap();
     let relay_url = relay.url().await;
 
-    let sidecar = Sidecar::start(&merchant, &relay_url).await;
+    let relay = relay_url.to_string();
+    let sidecar = Sidecar::start(
+        &merchant,
+        &[("WALLET_NWC_RELAY", relay.as_str()), ("WALLET_LNURL_USERNAME", USERNAME)],
+    )
+    .await;
     let connections = sidecar.get("/api/connections").await;
 
     let lightning_address = connections["lightning_address"].as_str().unwrap();
@@ -183,56 +190,17 @@ async fn receive_over_lightning_address(sidecar: &Sidecar, payer: &LdkServerHand
     assert_eq!(paid["pr"], pr);
     assert_preimage_matches(paid["preimage"].as_str().unwrap(), &decoded.payment_hash);
 
+    // The wallet's receive screen finds the same payment by hash.
+    let by_hash = sidecar.get(&format!("/api/payment-by-hash/{}", decoded.payment_hash)).await;
+    assert_eq!(by_hash["payment"]["status"], "SUCCEEDED", "{by_hash}");
+    assert_eq!(by_hash["payment"]["direction"], "INBOUND", "{by_hash}");
+
     // Out-of-range amounts and unknown users are refused in LNURL's error shape.
     let too_small = reqwest::get(format!("{callback}?amount=1")).await.unwrap();
     assert_eq!(too_small.status(), 400);
     assert_eq!(too_small.json::<Value>().await.unwrap()["status"], "ERROR");
     let unknown = reqwest::get(format!("{}/.well-known/lnurlp/nobody", sidecar.url)).await.unwrap();
     assert_eq!(unknown.status(), 404);
-}
-
-/// The sidecar binary, configured purely through env like production.
-struct Sidecar {
-    child: Child,
-    url: String,
-}
-
-impl Sidecar {
-    async fn start(node: &LdkServerHandle, relay: &RelayUrl) -> Self {
-        let port = find_available_port();
-        let url = format!("http://127.0.0.1:{port}");
-        let child = Command::new(env!("CARGO_BIN_EXE_mutiny-sidecar"))
-            .env_clear()
-            .env("RUST_LOG", "info")
-            .env("WALLET_AUTH", "off")
-            .env("LDK_CONFIG", &node.config_path)
-            .env("PORT", port.to_string())
-            .env("WALLET_PUBLIC_URL", &url)
-            .env("WALLET_NWC_RELAY", relay.to_string())
-            .env("WALLET_LNURL_USERNAME", USERNAME)
-            .spawn()
-            .unwrap();
-        let sidecar = Self { child, url };
-        poll(|| async {
-            reqwest::get(format!("{}/api/health", sidecar.url))
-                .await
-                .ok()
-                .filter(|r| r.status().is_success())
-        })
-        .await;
-        sidecar
-    }
-
-    async fn get(&self, path: &str) -> Value {
-        get_json(&format!("{}{path}", self.url)).await
-    }
-}
-
-impl Drop for Sidecar {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 
 /// Reads NWC notifications straight off the relay, as an app would. The stream
@@ -289,29 +257,6 @@ impl NotificationListener {
         .expect("payment_received in both ciphers");
         by_kind.into_values().collect()
     }
-}
-
-async fn get_json(url: &str) -> Value {
-    let response = reqwest::get(url).await.unwrap();
-    assert!(response.status().is_success(), "GET {url}: {}", response.status());
-    response.json().await.unwrap()
-}
-
-async fn poll<T, F, Fut>(mut attempt: F) -> T
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Option<T>>,
-{
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            if let Some(value) = attempt().await {
-                return value;
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    })
-    .await
-    .expect("timed out")
 }
 
 fn assert_preimage_matches(preimage: &str, payment_hash: &str) {

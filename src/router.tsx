@@ -21,6 +21,7 @@ import {
 } from "~/components";
 import { Main, NotFound, Receive, Scanner, Search, Send } from "~/routes";
 import {
+    AccessTokens,
     Channels,
     ConnectApps,
     Currency,
@@ -147,6 +148,7 @@ export function Router() {
                 <Route path="/security" component={Security} />
                 <Route path="/channels" component={Channels} />
                 <Route path="/connect-apps" component={ConnectApps} />
+                <Route path="/access-tokens" component={AccessTokens} />
                 <Route path="/currency" component={Currency} />
                 <Route path="/language" component={Language} />
             </Route>

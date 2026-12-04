@@ -1,16 +1,22 @@
 //! mutiny-sidecar — runs next to ldk-server and serves the mutiny-web wallet.
 //!
 //! ldk-server speaks native gRPC over HTTP/2 + TLS with a self-signed (pinned)
-//! cert and an HMAC `x-auth` header — none of which a browser can do, and the API
-//! key must never reach the client. This service is the only thing that holds the
+//! cert and a macaroon header — none of which a browser can do, and the macaroon
+//! must never reach the client. This service is the only thing that holds the
 //! secrets: it accepts plain JSON from the web app and forwards each call through
-//! the official `ldk-server-client` (which does the framing, TLS pinning, and HMAC).
+//! the official `ldk-server-client` (which does the framing and TLS pinning).
+//!
+//! Two clients: the signed-in wallet uses the admin macaroon; NWC and the
+//! Lightning Address use a receive-only one derived from it (`receive_macaroon`).
 //!
 //! Contract with the browser:
 //!   POST /api/rpc/<method>   body = request as JSON  ->  response as JSON
 //!   GET  /api/events         Server-Sent Events stream of EventEnvelope JSON
 //!   GET  /api/config         { network }
+//!   GET  /api/payment-by-hash/<hash>  { payment } like GetPaymentDetails
 //!   GET  /api/connections    NWC connection string + Lightning Address, if enabled
+//!   GET  /api/access         what a new macaroon's holder needs: permissions,
+//!                            presets, the node's tls.crt and gRPC address
 //!   /api/auth/*              password + passkey sign-in, see auth.rs
 //!
 //! The JSON shape is `ldk-server-grpc`'s serde representation (snake_case).
@@ -59,19 +65,24 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cfg = Config::from_env()?;
-    let client = LdkServerClient::new(cfg.grpc_address.clone(), cfg.api_key, &cfg.tls_cert)
-        .map_err(|e| anyhow::anyhow!("failed to build ldk-server client: {e}"))?;
-    let client = Arc::new(client);
-    let state = AppState { client: client.clone(), network: cfg.network.clone() };
+    let connect = |macaroon: String| {
+        LdkServerClient::new(cfg.grpc_address.clone(), macaroon, &cfg.tls_cert)
+            .map(Arc::new)
+            .map_err(|e| anyhow::anyhow!("failed to build ldk-server client: {e}"))
+    };
+    let admin = connect(cfg.macaroon.clone())?;
+    let receive = connect(receive_macaroon(&cfg.macaroon)?)?;
+    let state = AppState { client: admin, network: cfg.network.clone() };
     let auth = Arc::new(cfg.auth);
 
     // Taking payments: both issue invoices through one book, so either can look
-    // up an invoice the other created.
-    let invoices = Arc::new(invoices::Invoices::new(client.clone()));
+    // up an invoice the other created. Both are receive-only, and ldk-server
+    // enforces it: their client cannot send.
+    let invoices = Arc::new(invoices::Invoices::new(receive.clone()));
     let lightning_address = cfg.lnurl.as_ref().map(|l| l.lightning_address());
     let nwc = cfg.nwc.map(|s| Arc::new(nwc::Nwc::new(s, lightning_address.clone())));
     if let Some(nwc) = &nwc {
-        nwc.clone().spawn(invoices.clone(), client.clone());
+        nwc.clone().spawn(invoices.clone(), receive.clone());
     }
     // The connection string is a credential, so it is only served behind auth.
     let connections = json!({
@@ -82,6 +93,7 @@ async fn main() -> anyhow::Result<()> {
         })),
         "lightning_address": lightning_address,
     });
+    let access = access(&cfg.grpc_address, &cfg.tls_cert);
 
     // Unauthenticated by necessity: the liveness probe and the endpoints that
     // perform the sign-in itself. Nothing here touches ldk-server, except the
@@ -118,6 +130,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/events", get(events))
         .route("/api/config", get(wallet_config))
         .route("/api/connections", get(move || async move { Json(connections) }))
+        .route("/api/access", get(move || async move { Json(access) }))
+        .route("/api/payment-by-hash/:hash", get(payment_by_hash))
+        .layer(axum::Extension(invoices.clone()))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(auth.clone(), auth::require_auth));
 
@@ -175,6 +190,57 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The macaroon NWC and the Lightning Address use: the admin macaroon narrowed,
+/// offline, to what taking payments needs. Issue invoices, read payments and node
+/// info, decode invoices, watch events. Nothing that moves funds.
+fn receive_macaroon(admin: &str) -> anyhow::Result<String> {
+    use ldk_server_grpc::permissions::{
+        EVENTS_READ_PERMISSION, INVOICES_CREATE_PERMISSION, NODE_READ_PERMISSION,
+        PAYMENTS_READ_PERMISSION, UTILITIES_READ_PERMISSION,
+    };
+    let permissions = [
+        NODE_READ_PERMISSION,
+        INVOICES_CREATE_PERMISSION,
+        PAYMENTS_READ_PERMISSION,
+        UTILITIES_READ_PERMISSION,
+        EVENTS_READ_PERMISSION,
+    ]
+    .join(",");
+    ldk_server_client::macaroon::derive_macaroon(admin, &[format!("permissions = {permissions}")])
+        .map_err(|e| anyhow::anyhow!("deriving the receive-only macaroon: {e}"))
+}
+
+/// Everything the Access tokens page needs besides the macaroon RPCs: the
+/// permissions and presets ldk-server accepts, and what a client must pin and
+/// dial. The certificate is public; the token is the secret.
+fn access(grpc_address: &str, tls_cert: &[u8]) -> Value {
+    use ldk_server_grpc::permissions::{MacaroonPreset, ALL_PERMISSIONS};
+    // A list, not a map, to keep upstream's order: least access first.
+    let presets: Vec<Value> = MacaroonPreset::ALL
+        .iter()
+        .map(|p| json!({ "name": p.name(), "permissions": p.permissions() }))
+        .collect();
+    json!({
+        "permissions": ALL_PERMISSIONS,
+        "presets": presets,
+        "grpc_address": grpc_address,
+        "tls_cert": String::from_utf8_lossy(tls_cert),
+    })
+}
+
+/// The node's newest Lightning payment with this hash, shaped like
+/// GetPaymentDetails. ldk-server only looks payments up by id, and a received
+/// payment's id is no longer its hash, so the wallet asks here.
+async fn payment_by_hash(
+    axum::extract::Path(hash): axum::extract::Path<String>,
+    axum::Extension(invoices): axum::Extension<Arc<invoices::Invoices>>,
+) -> impl IntoResponse {
+    match invoices.find(&hash).await {
+        Ok(payment) => Json(json!({ "payment": payment })).into_response(),
+        Err(e) => err_response(e).into_response(),
+    }
+}
+
 /// Static facts the wallet needs before its first RPC.
 async fn wallet_config(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "network": state.network }))
@@ -186,6 +252,7 @@ fn err_response(e: LdkServerError) -> (StatusCode, Json<Value>) {
     let status = match e.error_code {
         InvalidRequestError => StatusCode::BAD_REQUEST,
         AuthError => StatusCode::UNAUTHORIZED,
+        AuthorizationError => StatusCode::FORBIDDEN,
         LightningError => StatusCode::CONFLICT,
         InternalServerError | InternalError => StatusCode::BAD_GATEWAY,
     };
@@ -269,6 +336,11 @@ rpc_routes! {
     "VerifySignature"        => verify_signature(VerifySignatureRequest),
     // Network graph (used to resolve node_id -> alias)
     "GraphGetNode"           => graph_get_node(GraphGetNodeRequest),
+    // Access tokens. ldk-server refuses to revoke the last admin token.
+    "CreateMacaroon"         => create_macaroon(CreateMacaroonRequest),
+    "ListMacaroons"          => list_macaroons(ListMacaroonsRequest),
+    "RevokeMacaroon"         => revoke_macaroon(RevokeMacaroonRequest),
+    "GetPermissions"         => get_permissions(GetPermissionsRequest),
 }
 
 /// Bridge ldk-server's server-streaming `SubscribeEvents` RPC to browser SSE.

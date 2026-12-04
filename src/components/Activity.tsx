@@ -1,5 +1,5 @@
 import { useNavigate } from "@solidjs/router";
-import { Link, Plus, Search, Zap } from "lucide-solid";
+import { Download, Link, Plus, Search, Zap } from "lucide-solid";
 import {
     createEffect,
     createResource,
@@ -13,14 +13,16 @@ import {
 
 import {
     ActivityDetailsModal,
+    Button,
     ButtonCard,
     LoadingShimmer,
-    NiceP
+    NiceP,
+    showToast
 } from "~/components";
 import { useI18n } from "~/i18n/context";
 import { ActivityItem } from "~/logic/types";
 import { useMegaStore } from "~/state/megaStore";
-import { createDeepSignal, timeAgo } from "~/utils";
+import { createDeepSignal, eify, timeAgo } from "~/utils";
 
 import { GenericItem } from "./GenericItem";
 
@@ -85,6 +87,48 @@ export function UnifiedActivityItem(props: {
                 }
                 shouldSpinny={props.item.status === "pending"}
             />
+        </div>
+    );
+}
+
+/** Downloads every payment the node knows, not just the ones listed above. */
+function ExportCsvButton() {
+    const [, , sw] = useMegaStore();
+    const i18n = useI18n();
+    const [exporting, setExporting] = createSignal(false);
+
+    async function exportCsv() {
+        setExporting(true);
+        try {
+            const csv = await sw.export_transactions_csv();
+            const url = URL.createObjectURL(
+                new Blob([csv], { type: "text/csv" })
+            );
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = `mutiny-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+            link.click();
+            URL.revokeObjectURL(url);
+        } catch (e) {
+            showToast(eify(e));
+        } finally {
+            setExporting(false);
+        }
+    }
+
+    return (
+        <div class="flex justify-center pt-2">
+            <Button
+                layout="xs"
+                intent="inactive"
+                onClick={exportCsv}
+                loading={exporting()}
+            >
+                <span class="flex items-center gap-2">
+                    <Download class="h-4 w-4" />
+                    {i18n.t("activity.export_csv")}
+                </span>
+            </Button>
         </div>
     );
 }
@@ -168,6 +212,7 @@ export function CombinedActivity() {
                                 )}
                             </For>
                         </div>
+                        <ExportCsvButton />
                     </Match>
                 </Switch>
             </Suspense>

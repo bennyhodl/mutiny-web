@@ -255,7 +255,7 @@ export function ActivityDetailsModal(props: {
     const [data, { refetch }] = createResource(async () => {
         try {
             if (kind() === "Lightning") {
-                return await sw.get_invoice_by_hash(id());
+                return await sw.get_invoice_by_id(id());
             } else {
                 return await sw.get_transaction(id());
             }
